@@ -166,9 +166,9 @@ abstract class Screen extends Activity {
         void show() {
             dialog.show();
             dialog.getWindow().setLayout(MATCH_PARENT, WRAP_CONTENT);
-            base.setTranslationY(dp(64));
-            base.setAlpha(0f);
-            base.animate().translationY(0).alpha(1f).setDuration(220).setInterpolator(EASE_OUT).start();
+            base.setTranslationY(dp(24));
+            base.setAlpha(.75f);
+            base.animate().translationY(0).alpha(1f).setDuration(170).setInterpolator(EASE_OUT).start();
         }
     }
 

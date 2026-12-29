@@ -33,7 +33,7 @@ final class Art {
     }
 
     enum Mark {
-        LOGO, HISTORY, SEARCH, LIST, DOWN, ADD, CHECK, MORE, RIGHT, BACK, CLOSE,
+        LOGO, HISTORY, SEARCH, LIST, DOWN, ADD, CHECK, CIRCLE, IMPORT, MORE, RIGHT, BACK, CLOSE,
         PAUSE, PLAY, NEXT, PREV, REFRESH, COLLAPSE, NOTE, PENDING, RETRY, PLUS, EDIT, TRASH
     }
 
@@ -79,6 +79,12 @@ final class Art {
             c.scale(scale, scale);
             c.translate(-12, -12);
             switch (mark) {
+                case CIRCLE:
+                    c.drawCircle(12,12,9,paint); break;
+                case IMPORT:
+                    line(c,10,4,4,4,4,20,20,20,20,14);
+                    line(c,14,4,20,4,20,10);
+                    c.drawLine(20,4,10,14,paint); break;
                 case LOGO:
                     paint.setStrokeWidth(3.2f);
                     c.drawLine(2, 10, 2, 15, paint); c.drawLine(7, 5, 7, 19, paint); c.drawLine(12, 8, 12, 16, paint);
@@ -202,7 +208,7 @@ final class Art {
         view.setImageDrawable(null);
         view.setAlpha(1f);
         List<ImageView> waiting = pending.get(cacheKey);
-        if (waiting != null) { waiting.add(view); return; }
+        if (waiting != null) { if (!waiting.contains(view)) waiting.add(view); return; }
         List<ImageView> targets = new ArrayList<>();
         targets.add(view);
         pending.put(cacheKey, targets);
@@ -219,7 +225,10 @@ final class Art {
                 options.inSampleSize = sample;
                 options.inJustDecodeBounds = false;
                 decoded = BitmapFactory.decodeByteArray(data, 0, data.length, options);
-                if (decoded != null) covers.put(cacheKey, decoded);
+                if (decoded != null) {
+                    decoded.prepareToDraw();
+                    covers.put(cacheKey, decoded);
+                }
             } catch (Exception ignored) { /* Keep default note cover. */ }
             Bitmap ready = decoded;
             main.post(() -> {
@@ -227,9 +236,9 @@ final class Art {
                 if (ready == null || list == null) return;
                 for (ImageView image : list) {
                     if (cacheKey.equals(image.getTag())) {
-                        image.setAlpha(0f);
+                        image.setAlpha(.45f);
                         image.setImageBitmap(ready);
-                        image.animate().alpha(1f).setDuration(180).start();
+                        image.animate().alpha(1f).setDuration(115).start();
                     }
                 }
             });

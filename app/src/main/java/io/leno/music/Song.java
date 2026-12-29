@@ -5,7 +5,7 @@ import java.util.*;
 
 final class Song {
     enum Source {
-        NETEASE("网易云"), KUWO("酷我"), QQ("QQ音乐"), KUGOU("酷狗"), YINYUEKU("音乐库");
+        NETEASE("网易云"), KUWO("酷我"), QQ("QQ音乐"), KUGOU("酷狗"), YINYUEKU("音乐库"), IMPORT("导入");
         final String label;
         Source(String label) { this.label = label; }
     }

@@ -10,7 +10,7 @@ $platform = Join-Path $env:ANDROID_HOME 'platforms\android-35\android.jar'
 $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 $work = Join-Path $root 'build\tests'
 New-Item -ItemType Directory -Path "$work\classes" -Force | Out-Null
-& "$env:JAVA_HOME\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 '-Xlint:-options' -bootclasspath "$platform;$tools\core-lambda-stubs.jar" -d "$work\classes" "$src\Catalog.java" "$src\Providers.java" "$src\Song.java" "$PSScriptRoot\CatalogTest.java"
+& "$env:JAVA_HOME\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 '-Xlint:-options' -bootclasspath "$platform;$tools\core-lambda-stubs.jar" -d "$work\classes" "$src\Playlists.java" "$src\Lyrics.java" "$src\DailyMix.java" "$src\Catalog.java" "$src\Providers.java" "$src\Song.java" "$PSScriptRoot\CatalogTest.java"
 if ($LASTEXITCODE) { throw 'Test compilation failed.' }
 $classes = (Get-ChildItem "$work\classes" -Recurse -Filter *.class).FullName
 & "$env:JAVA_HOME\bin\java.exe" -cp "$tools\lib\d8.jar" com.android.tools.r8.D8 --min-api 29 --lib $platform --output "$work\tests.zip" @classes

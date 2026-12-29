@@ -26,6 +26,7 @@ public final class Playback extends Service {
     private int generation;
     private boolean resumeOnGain, registered, continueOnError, finished;
     Song current;
+    Song resolved;
     String activeTag = "";
     boolean loading, playing, ready;
     Runnable changed;
@@ -91,6 +92,7 @@ public final class Playback extends Service {
         releasePlayer();
         current = song;
         activeTag = "";
+        resolved = null;
         loading = true;
         int token = generation;
         try {
@@ -120,6 +122,7 @@ public final class Playback extends Service {
                 main.post(() -> {
                     if (token == generation) {
                         activeTag = tag;
+                        resolved = media.song;
                         prepare(uri, headers);
                     }
                 });

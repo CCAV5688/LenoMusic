@@ -25,6 +25,7 @@ final class Library {
     private final Map<Song, Long> ids = new LinkedHashMap<>();
     private final Map<Song, Progress> states = new HashMap<>();
     private boolean querying;
+    private final java.util.concurrent.ExecutorService storage=java.util.concurrent.Executors.newSingleThreadExecutor();
     Runnable changed;
 
     private Library(Context context) {
@@ -52,12 +53,17 @@ final class Library {
     }
 
     void saveLists() {
-        JSONArray array = new JSONArray();
-        lists.forEach((title, songs) -> {
-            try { array.put(new JSONObject().put("title", title).put("songs", Song.encode(songs))); }
-            catch (JSONException e) { throw new IllegalStateException(e); }
+        Map<String,List<Song>> snapshot=new LinkedHashMap<>();
+        lists.forEach((name,songs) -> snapshot.put(name,new ArrayList<>(songs)));
+        storage.execute(() -> {
+            JSONArray array = new JSONArray();
+            snapshot.forEach((title, songs) -> {
+                try { array.put(new JSONObject().put("title", title).put("songs", Song.encode(songs))); }
+                catch (JSONException e) { throw new IllegalStateException(e); }
+            });
+            if (!prefs.edit().putString("lists", array.toString()).commit())
+                main.post(() -> toast("保存失败，请检查剩余存储空间"));
         });
-        prefs.edit().putString("lists", array.toString()).apply();
     }
 
     void played(Song song) {
@@ -153,11 +159,27 @@ final class Library {
     }
 
     void removeDownload(Song song) {
-        Long id = ids.remove(song);
-        if (id != null) prefs.edit().remove("source-" + id).apply();
-        states.remove(song);
+        removeDownloads(Collections.singleton(song));
+    }
+
+    void removeDownloads(Collection<Song> songs) {
+        SharedPreferences.Editor editor=prefs.edit();
+        List<Long> removed=new ArrayList<>();
+        for (Song song:songs) {
+            if (progress(song).status==Status.STARTING) continue;
+            Long id=ids.remove(song);
+            if(id!=null && id>0) {
+                removed.add(id);
+                editor.remove("source-"+id);
+            }
+            states.remove(song);
+        }
+        editor.apply();
         saveJobs();
-        if (id != null && id > 0) Catalog.io.execute(() -> manager.remove(id));
+        if (!removed.isEmpty()) Catalog.io.execute(() -> {
+            try { manager.remove(removed.stream().mapToLong(Long::longValue).toArray()); }
+            catch(RuntimeException e) { main.post(() -> toast("部分文件未能删除，请检查音乐目录")); }
+        });
     }
 
     void refresh() {

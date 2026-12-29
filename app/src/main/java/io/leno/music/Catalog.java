@@ -51,12 +51,15 @@ final class Catalog {
         c.setRequestProperty("User-Agent", DESKTOP_UA);
         c.setRequestProperty("Accept", "*/*");
         if (address.startsWith(NET)) c.setRequestProperty("Referer", NET);
-        if (address.startsWith("https://u.y.qq.com")) {
+        if (address.startsWith("https://u.y.qq.com/") || address.startsWith("https://c.y.qq.com/")) {
             c.setRequestProperty("Origin", "https://y.qq.com");
             c.setRequestProperty("Referer", "https://y.qq.com/");
         }
         if (address.startsWith("https://dm.jfjt.cc/")) {
             c.setRequestProperty("Referer", "https://dm.jfjt.cc/");
+        }
+        if (address.startsWith("http://newlyric.kuwo.cn/")) {
+            c.setRequestProperty("Referer", "http://www.kuwo.cn/");
         }
         return c;
     }
@@ -244,7 +247,8 @@ final class Catalog {
                 if (rows == null) rows = search(other, term);
                 for (Song candidate : rows) {
                     if (Thread.currentThread().isInterrupted()) break;
-                    if (!sameRecording(song, candidate)) continue;
+                    if (!sameRecording(song, candidate) && !(song.source == Source.IMPORT &&
+                        song.artist.isEmpty() && normalized(song.name).equals(normalized(candidate.name)))) continue;
                     if (candidate.equals(song) && candidate.signature.equals(song.signature)) continue;
                     try { return direct(candidate, preferLossless); }
                     catch (IOException | JSONException ignored) { /* Next matching release. */ }
@@ -279,6 +283,7 @@ final class Catalog {
 
     static Media direct(Song song, boolean preferLossless) throws IOException, JSONException {
         switch (song.source) {
+            case IMPORT: throw new Unavailable();
             case KUWO:
                 return resolveKuwo(song, preferLossless);
             case NETEASE:
@@ -341,7 +346,7 @@ final class Catalog {
         try {
             String body = post("https://dm.jfjt.cc/Song_V1",
                 "url=" + encode(song.id) + "&level=jymaster&type=json",
-                false, "https://dm.jfjt.cc/", 3500, 6000);
+                false, "https://dm.jfjt.cc/", 4000, 8000);
             JSONObject root = new JSONObject(body);
             if (root.optInt("status") == 200) {
                 JSONObject d = root.optJSONObject("data");
@@ -412,7 +417,12 @@ final class Catalog {
                 if (length == 252992 || length == 208879 || (length >= 0 && length < 131072)) {
                     throw new Unavailable();
                 }
+                // Reject 30s VIP trial clips disguised as full tracks (e.g., 0.46 MB MP3 for a 263s song).
                 String magic = new String(head, StandardCharsets.ISO_8859_1);
+                if (length > 0 && song.seconds >= 60) {
+                    long minExpected = magic.startsWith("fLaC") ? song.seconds * 20000L : song.seconds * 8000L;
+                    if (length < minExpected) throw new Unavailable();
+                }
                 if (magic.startsWith("fLaC")) return new Media(song, address, "flac", "audio/flac");
                 if (magic.startsWith("OggS")) return new Media(song, address, "ogg", "audio/ogg");
                 if (magic.startsWith("ftyp", 4)) return new Media(song, address, "m4a", "audio/mp4");
