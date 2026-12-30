@@ -33,6 +33,7 @@ final class Art {
     }
 
     enum Mark {
+        ORDER, SHUFFLE, REPEAT, REPEAT_ONE,
         LOGO, HISTORY, SEARCH, LIST, DOWN, ADD, CHECK, CIRCLE, IMPORT, MORE, RIGHT, BACK, CLOSE,
         PAUSE, PLAY, NEXT, PREV, REFRESH, COLLAPSE, NOTE, PENDING, RETRY, PLUS, EDIT, TRASH
     }
@@ -79,6 +80,18 @@ final class Art {
             c.scale(scale, scale);
             c.translate(-12, -12);
             switch (mark) {
+                case ORDER:
+                    line(c,3,5,14,5); line(c,3,12,12,12); line(c,3,19,10,19);
+                    line(c,18,5,18,19); line(c,14,15,18,19,22,15); break;
+                case SHUFFLE:
+                    line(c,3,6,7,6,16,18,21,18); line(c,18,15,21,18,18,21);
+                    line(c,3,18,7,18,10,14); line(c,14,9,16,6,21,6); line(c,18,3,21,6,18,9); break;
+                case REPEAT:
+                case REPEAT_ONE:
+                    line(c,3,13,3,6,20,6); line(c,17,3,20,6,17,9);
+                    line(c,21,11,21,18,4,18); line(c,7,15,4,18,7,21);
+                    if (mark == Mark.REPEAT_ONE) line(c,10,11,12,9,12,15);
+                    break;
                 case CIRCLE:
                     c.drawCircle(12,12,9,paint); break;
                 case IMPORT:

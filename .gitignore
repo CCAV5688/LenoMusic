@@ -7,3 +7,16 @@ local.properties
 *.keystore
 *.apk
 !release/LenoMusic.apk
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.p12
+*.p7b
+*.cer
+*.mobileprovision
+.hvigor/
+oh_modules/
+node_modules/
+local.properties.json
+*.p7s
+*.csr

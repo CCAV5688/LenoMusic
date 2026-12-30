@@ -48,6 +48,33 @@ public final class CatalogTest {
         check(Lyrics.current(Lyrics.parse("无时间戳"),3000)==-1,"plain lyrics");
         List<Song> mix=DailyMix.sample(playlist,playlist,new Random(2));
         check(mix.size()==2 && mix.containsAll(playlist),"daily mix deduplication");
+        PlayOrder order = new PlayOrder();
+        order.reset(3, 1, PlayOrder.Mode.ORDER);
+        check(order.move(0) == 2 && order.move(0) == -1, "stop after last");
+        order.reset(3, 2, PlayOrder.Mode.LOOP);
+        check(order.move(0) == 0 && order.move(-1) == 2, "wrap both directions");
+        order.reset(3, 1, PlayOrder.Mode.ONE);
+        check(order.move(0) == 1 && order.move(1) == 2, "repeat one with manual next");
+        order.reset(1, 0, PlayOrder.Mode.SHUFFLE);
+        check(order.move(0) == 0, "single item");
+        order.reset(25, 12, PlayOrder.Mode.SHUFFLE);
+        int last = 12;
+        for (int round = 0; round < 50; round++) {
+            Set<Integer> seen = new HashSet<>();
+            if (round == 0) seen.add(last);
+            for (int i = seen.size(); i < 25; i++) {
+                int next = order.move(0);
+                check(next != last && seen.add(next), "shuffle without replacement");
+                check(order.move(-1) == last && order.move(1) == next, "shuffle history");
+                last = next;
+            }
+        }
+        Song duet = new Song(Source.QQ, 2, "歌名", "B / A", "", 215, false);
+        check(Catalog.sameRecording(second, duet), "collaborators reordered");
+        check(!Catalog.sameRecording(second, new Song(Source.QQ, 3, "歌名 (Live)", "A / B", "", 215, false)), "live");
+        check(!Catalog.sameRecording(second, new Song(Source.QQ, 3, "歌名", "A / B", "", 235, false)), "duration");
+        check(!Catalog.sameRecording(second, new Song(Source.QQ, 3, "歌名", "AB", "", 217, false)), "different artist");
+        check(Catalog.mediaHeaders("https://m1.music.126.net/song").get("Referer").equals(Catalog.NET), "audio headers");
         System.out.println("CatalogTest passed");
     }
 }

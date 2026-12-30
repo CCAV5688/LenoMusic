@@ -23,6 +23,11 @@ public final class Playback extends Service {
     private AudioFocusRequest focus;
     private Library library;
     private List<Song> queue = new ArrayList<>();
+    private final PlayOrder order = new PlayOrder();
+    private final Set<String> rejected = new HashSet<>();
+    private java.util.concurrent.Future<?> pending;
+    private int failures, resumeAt;
+    private Runnable watchdog;
     private int generation;
     private boolean resumeOnGain, registered, continueOnError, finished;
     Song current;
@@ -40,6 +45,7 @@ public final class Playback extends Service {
     @Override public void onCreate() {
         super.onCreate();
         library = Library.get(this);
+        order.mode = PlayOrder.Mode.read(getSharedPreferences("player", MODE_PRIVATE).getString("mode", "ORDER"));
         audio = getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attributes)
             .setOnAudioFocusChangeListener(change -> {
@@ -83,15 +89,32 @@ public final class Playback extends Service {
     void play(List<Song> songs, Song song, boolean continuous) {
         if (songs.isEmpty()) return;
         queue = new ArrayList<>(songs);
+        failures = 0;
+        order.reset(queue.size(), queue.indexOf(song), order.mode);
         load(song, continuous);
+    }
+
+    PlayOrder.Mode mode() { return order.mode; }
+
+    void mode(PlayOrder.Mode mode) {
+        if (mode == order.mode) return;
+        order.reset(queue.size(), queue.indexOf(current), mode);
+        getSharedPreferences("player", MODE_PRIVATE).edit().putString("mode", mode.name()).apply();
+        if (changed != null) changed.run();
     }
 
     private void load(Song song, boolean continuous) {
         continueOnError = continuous;
+        rejected.clear();
+        resumeAt = 0;
+        connect(song, true);
+    }
+
+    private void connect(Song song, boolean allowLocal) {
         finished = false;
         releasePlayer();
         current = song;
-        activeTag = "";
+        activeTag = allowLocal ? "" : "正在切换音源";
         resolved = null;
         loading = true;
         int token = generation;
@@ -100,8 +123,9 @@ public final class Playback extends Service {
         } catch (RuntimeException ignored) { /* Foreground start allowed while visible. */ }
         session.setActive(true);
         update();
-        Long job = library.job(song);
-        Catalog.io.execute(() -> {
+        Long job = allowLocal ? library.job(song) : null;
+        Set<String> excluded = new HashSet<>(rejected);
+        pending = Catalog.io.submit(() -> {
             try {
                 Uri local = library.local(job);
                 if (local != null) {
@@ -113,11 +137,9 @@ public final class Playback extends Service {
                     });
                     return;
                 }
-                Catalog.Media media = Catalog.resolve(song, false);
+                Catalog.Media media = Catalog.resolve(song, false, excluded);
                 Uri uri = Uri.parse(media.url);
-                Map<String, String> headers = new HashMap<>();
-                headers.put("User-Agent", Catalog.DESKTOP_UA);
-                if (media.url.contains("music.126.net")) headers.put("Referer", Catalog.NET);
+                Map<String, String> headers = Catalog.mediaHeaders(media.url);
                 String tag = media.song.label() + " · " + media.extension.toUpperCase(Locale.ROOT);
                 main.post(() -> {
                     if (token == generation) {
@@ -138,21 +160,36 @@ public final class Playback extends Service {
     private void prepare(Uri uri, Map<String, String> headers) {
         try {
             player = new MediaPlayer();
+            watchdog = this::retry;
+            main.postDelayed(watchdog, 10000);
             player.setAudioAttributes(attributes);
             player.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
             player.setOnPreparedListener(mp -> {
                 if (mp != player) return;
+                main.removeCallbacks(watchdog);
+                int length = mp.getDuration();
+                if (length > 0 && current.seconds >= 60 && length + 9000 < current.seconds * 1000L) {
+                    retry();
+                    return;
+                }
                 loading = false;
                 ready = true;
+                if (resumeAt > 0 && resumeAt < length) mp.seekTo(resumeAt);
                 resume();
+                failures = 0;
                 if (playing) library.played(current);
             });
             player.setOnErrorListener((mp, what, extra) -> {
-                if (mp == player) fail("播放失败，请尝试切换其他来源");
+                if (mp == player) retry();
                 return true;
             });
             player.setOnCompletionListener(mp -> {
                 if (mp != player) return;
+                if (order.mode == PlayOrder.Mode.ONE) {
+                    mp.seekTo(0);
+                    resume();
+                    return;
+                }
                 if (!advance()) {
                     finished = true;
                     releasePlayer();
@@ -162,7 +199,16 @@ public final class Playback extends Service {
             if (headers != null && !headers.isEmpty()) player.setDataSource(this, uri, headers);
             else player.setDataSource(this, uri);
             player.prepareAsync();
-        } catch (Exception e) { fail("无法播放这首歌"); }
+        } catch (Exception e) { retry(); }
+    }
+
+    private void retry() {
+        if (ready && player != null) {
+            try { resumeAt = Math.max(0, player.getCurrentPosition()); } catch (IllegalStateException ignored) {}
+        }
+        if (resolved != null) rejected.add(resolved.key());
+        if (rejected.size() >= 3) { fail("多个音源均无法播放"); return; }
+        connect(current, false);
     }
 
     private void resume() {
@@ -189,18 +235,19 @@ public final class Playback extends Service {
     void toggle() {
         if (playing || loading) pause();
         else if (ready) resume();
-        else if (current != null && !queue.isEmpty()) load(finished ? queue.get(0) : current, finished || continueOnError);
+        else if (current != null && !queue.isEmpty()) play(queue, finished ? queue.get(0) : current, finished || continueOnError);
     }
 
     private boolean advance() {
-        int next = queue.indexOf(current) + 1;
+        int next = order.move(0);
         if (next < 0 || next >= queue.size()) return false;
         load(queue.get(next), true);
         return true;
     }
 
     void skip(int step) {
-        if (!queue.isEmpty()) load(queue.get(Math.floorMod(queue.indexOf(current) + step, queue.size())), false);
+        failures = 0;
+        if (!queue.isEmpty()) load(queue.get(order.move(step)), false);
     }
 
     int position() { return ready && player != null ? player.getCurrentPosition() : 0; }
@@ -208,7 +255,7 @@ public final class Playback extends Service {
     void seek(int ms) { if (ready && player != null) { player.seekTo(ms); update(); } }
 
     private void fail(String message) {
-        if (continueOnError && advance()) {
+        if (continueOnError && order.mode != PlayOrder.Mode.ONE && ++failures < queue.size() && advance()) {
             library.toast("上一首暂不可用，已跳过");
             return;
         }
@@ -258,6 +305,8 @@ public final class Playback extends Service {
 
     private void releasePlayer() {
         generation++;
+        if (pending != null) { pending.cancel(true); pending = null; }
+        if (watchdog != null) { main.removeCallbacks(watchdog); watchdog = null; }
         if (player != null) {
             try { player.release(); } catch (RuntimeException ignored) {}
             player = null;

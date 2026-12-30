@@ -59,6 +59,8 @@ public final class MainActivity extends Screen {
     private TextView fullTitle, fullSub, fullSourceTag, fullElapsed, fullTotal;
     private SeekBar fullProgress;
     private Icon fullToggle, fullDownload;
+    private LinearLayout fullMode, listMode;
+    private int renderedDownloadCount;
     private Song fullCoverSong;
     private Song lastPlayedShown;
 
@@ -403,7 +405,9 @@ public final class MainActivity extends Screen {
         });
         add(controls, fullDownload, 0, 54, 1);
         add(body, controls, MATCH_PARENT, 84);
-        add(body, center("顺序播放", 13, MUTED, false), MATCH_PARENT, 46);
+        space(body, 8);
+        fullMode = modeButton();
+        add(body, fullMode, WRAP_CONTENT, 40);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
@@ -447,6 +451,8 @@ public final class MainActivity extends Screen {
     }
 
     private void playerChanged() {
+        refreshMode(fullMode);
+        refreshMode(listMode);
         if (player == null || player.current == null) {
             if (expanded) setExpanded(false);
             if (mini.getVisibility() == View.VISIBLE) {
@@ -549,6 +555,7 @@ public final class MainActivity extends Screen {
         content.removeAllViews();
         activeAdapter = null;
         activeList = null;
+        listMode = null;
         query = null;
         searchResultsHost = null;
         chipRow = null;
@@ -791,7 +798,7 @@ public final class MainActivity extends Screen {
                 if(page!=Page.DAILY)return;
                 if(fresh.isEmpty())library.toast("暂时无法获取新歌榜和热歌榜");
                 render(false);
-                if(playAfter && !daily.isEmpty())play(daily,daily.get(0));
+                if(playAfter && !daily.isEmpty())playAll(daily);
             });
         });
     }
@@ -1067,6 +1074,7 @@ public final class MainActivity extends Screen {
             return;
         }
         List<Song> done = all.stream().filter(s -> library.progress(s).status == Status.DONE).collect(Collectors.toList());
+        renderedDownloadCount = done.size();
         if (!done.isEmpty()) playAllBar(done);
         TextView path = label("存储位置    Music / LenoMusic", 13, MUTED, false);
         pad(path, 20, 16);
@@ -1356,18 +1364,59 @@ public final class MainActivity extends Screen {
         sheet.show();
     }
 
+    private void playAll(List<Song> tracks) {
+        if (tracks.isEmpty()) return;
+        int start = player != null && player.mode() == PlayOrder.Mode.SHUFFLE
+            ? java.util.concurrent.ThreadLocalRandom.current().nextInt(tracks.size()) : 0;
+        play(tracks, tracks.get(start));
+    }
+
+    private static Mark modeIcon(PlayOrder.Mode mode) {
+        switch (mode) {
+            case SHUFFLE: return Mark.SHUFFLE;
+            case LOOP: return Mark.REPEAT;
+            case ONE: return Mark.REPEAT_ONE;
+            default: return Mark.ORDER;
+        }
+    }
+
+    private LinearLayout modeButton() {
+        LinearLayout button = pill(Mark.ORDER, "顺序播放", false, () -> {
+            if (player == null) return;
+            Sheet sheet = new Sheet("播放模式");
+            for (PlayOrder.Mode option : PlayOrder.Mode.values()) {
+                sheet.option(modeIcon(option), option.label + (option == player.mode() ? "    ✓" : ""),
+                    () -> { if (player != null) player.mode(option); });
+            }
+            sheet.show();
+        });
+        refreshMode(button);
+        return button;
+    }
+
+    private void refreshMode(LinearLayout button) {
+        if (button == null || player == null) return;
+        PlayOrder.Mode mode = player.mode();
+        ((Icon) button.getChildAt(0)).setMark(modeIcon(mode));
+        ((TextView) button.getChildAt(2)).setText(mode.label);
+        button.setContentDescription("播放模式，" + mode.label);
+    }
+
     private void playAllBar(List<Song> tracks) {
         LinearLayout bar = row();
         pad(bar, 20, 20);
-        add(bar, pill(Mark.PLAY, "播放全部", true, () -> play(tracks, tracks.get(0))), WRAP_CONTENT, 38);
-        TextView count = label(page == Page.DETAIL ? "顺序播放" : "顺序播放  ·  " + tracks.size() + " 首", 13, MUTED, false);
+        add(bar, pill(Mark.PLAY, "播放全部", true, () -> playAll(tracks)), WRAP_CONTENT, 38);
+        add(bar, new Space(this), 8, 1);
+        listMode = modeButton();
+        add(bar, listMode, WRAP_CONTENT, 38);
+        TextView count = label(tracks.size() + " 首", 13, MUTED, false);
         count.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         if(page==Page.DETAIL) {
             count.setText("多选");
             count.setTextColor(GREEN);
             add(bar,new Space(this),0,1,1);
             touch(count,this::beginSelection);
-            add(bar,count,60,44);
+            add(bar,count,44,44);
         } else add(bar, count, 0, 38, 1);
         add(content, bar, MATCH_PARENT, 54);
     }
@@ -1624,6 +1673,15 @@ public final class MainActivity extends Screen {
     }
 
     private void downloadChanged() {
+        if (page == Page.DOWNLOADS && !selecting && renderedDownloadCount !=
+                library.downloads().stream().filter(s -> library.progress(s).status == Status.DONE).count()) {
+            int position = activeList == null ? 0 : activeList.getFirstVisiblePosition();
+            renderedDownloadCount = 0;
+            render(false);
+            if (activeList != null) activeList.setSelection(position);
+            if (expanded && !seeking) updateFullPlayer();
+            return;
+        }
         if (activeAdapter != null) {
             if(page==Page.DOWNLOADS && selecting){activeAdapter.setSongs(batchTracks());selectionChanged();}
             else if (page == Page.DOWNLOADS && library.downloads().isEmpty()) render(false);

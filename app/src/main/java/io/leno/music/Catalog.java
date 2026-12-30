@@ -15,7 +15,7 @@ import static io.leno.music.Song.Source;
 final class Catalog {
     static final ExecutorService io = Executors.newFixedThreadPool(6);
     static final ExecutorService searches = Executors.newFixedThreadPool(6);
-    private static final ExecutorService alternatives = Executors.newFixedThreadPool(6);
+    private static final ExecutorService alternatives = Executors.newFixedThreadPool(12);
 
     private static final Map<String, List<Song>> recent = Collections.synchronizedMap(
         new LinkedHashMap<String, List<Song>>(48, .75f, true) {
@@ -41,6 +41,7 @@ final class Catalog {
     }
 
     static HttpURLConnection open(String address, int connectMs, int readMs) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         URL url = new URL(address);
         String proto = url.getProtocol().toLowerCase(Locale.ROOT);
         if (!"https".equals(proto) && !"http".equals(proto)) throw new IOException("不支持的协议");
@@ -211,54 +212,74 @@ final class Catalog {
 
     private static String normalized(String text) {
         return java.text.Normalizer.normalize(text == null ? "" : text, java.text.Normalizer.Form.NFKC)
-            .toLowerCase(Locale.ROOT).replaceAll("[\\s、/&·,，]+", "");
+            .toLowerCase(Locale.ROOT).replace('’', '\'').replace('–','-').replaceAll("[\\s\\p{Z}]+", "");
+    }
+
+    private static List<String> credits(String artist) {
+        List<String> names = new ArrayList<>();
+        for (String part : artist.split("(?i)\\s*(?:、|/|&|,|，|;|；|\\s+(?:feat\\.?|ft\\.)\\s+)\\s*")) {
+            String key = normalized(part);
+            if (!key.isEmpty()) names.add(key);
+        }
+        Collections.sort(names);
+        return names;
     }
 
     static boolean sameRecording(Song a, Song b) {
-        return normalized(a.name).equals(normalized(b.name)) && !a.artist.isEmpty()
-            && !"未知歌手".equals(a.artist) && normalized(a.artist).equals(normalized(b.artist))
-            && (a.seconds <= 0 || b.seconds <= 0 || Math.abs(a.seconds - b.seconds) <= 6);
+        if (a.seconds > 0 && b.seconds > 0 && Math.abs(a.seconds - b.seconds) > 6) return false;
+        if (!normalized(a.name).equals(normalized(b.name))) return false;
+        if (a.source == Source.IMPORT && a.artist.isEmpty()) return true;
+        return !a.artist.isEmpty() && !"未知歌手".equals(a.artist) && credits(a.artist).equals(credits(b.artist));
     }
 
     static Media resolve(Song song) throws IOException {
         return resolve(song, false);
     }
 
-    /**
-     * Resolves a verified full-length audio stream matching desktop LenoMusic behavior.
-     * Streaming prefers 320k MP3 for fast startup; download prefers FLAC when available.
-     */
     static Media resolve(Song song, boolean preferLossless) throws IOException {
-        try { return direct(song, preferLossless); }
-        catch (IOException | JSONException e) {
+        return resolve(song, preferLossless, Collections.emptySet());
+    }
+
+    private static Media alternative(Song song, Source source, boolean lossless, Set<String> excluded) throws Exception {
+        String term = song.name;
+        if (!song.artist.isEmpty() && !"未知歌手".equals(song.artist))
+            term += " " + song.artist.split("[、/&;；,，]",2)[0].trim();
+        Set<Song> tried = new HashSet<>();
+        for (String query : new LinkedHashSet<>(Arrays.asList(term, song.name))) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            List<Song> rows = source == Source.YINYUEKU ? null : recent.get(source.name() + ":" + query);
+            if (rows == null) rows = search(source, query);
+            for (Song candidate : rows) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+                if (!sameRecording(song, candidate) || !tried.add(candidate) || excluded.contains(candidate.key())) continue;
+                if (candidate.equals(song) && candidate.signature.equals(song.signature)) continue;
+                try { return direct(candidate, lossless); }
+                catch (IOException | JSONException ignored) { /* Try another matching release. */ }
+            }
         }
-        // Fallback: race other sources for the EXACT same recording (title + artist + duration).
-        // Kuwo is submitted first because kwplayerhd unlocks most VIP catalog tracks reliably.
+        return null;
+    }
+
+    // Give the selected release a head start, then race matching alternatives within one deadline.
+    static Media resolve(Song song, boolean lossless, Set<String> excluded) throws IOException {
         CompletionService<Media> race = new ExecutorCompletionService<>(alternatives);
         List<Future<Media>> jobs = new ArrayList<>();
-        Source[] order = { Source.KUWO, Source.NETEASE, Source.KUGOU, Source.QQ, Source.YINYUEKU };
-        for (Source other : order) {
-            if (other == song.source && other != Source.YINYUEKU) continue;
-            jobs.add(race.submit(() -> {
-                String term = song.name + (song.artist.isEmpty() || "未知歌手".equals(song.artist) ? "" : " " + song.artist);
-                List<Song> rows = other == Source.YINYUEKU ? null : recent.get(other.name() + ":" + term);
-                if (rows == null && other != Source.YINYUEKU) rows = recent.get(other.name() + ":" + song.name);
-                if (rows == null) rows = search(other, term);
-                for (Song candidate : rows) {
-                    if (Thread.currentThread().isInterrupted()) break;
-                    if (!sameRecording(song, candidate) && !(song.source == Source.IMPORT &&
-                        song.artist.isEmpty() && normalized(song.name).equals(normalized(candidate.name)))) continue;
-                    if (candidate.equals(song) && candidate.signature.equals(song.signature)) continue;
-                    try { return direct(candidate, preferLossless); }
-                    catch (IOException | JSONException ignored) { /* Next matching release. */ }
-                }
-                return null;
-            }));
-        }
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(9);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(lossless ? 24 : 13);
+        int received = 0;
         try {
-            for (int n = 0; n < jobs.size(); n++) {
+            if (song.source != Source.IMPORT && !excluded.contains(song.key())) {
+                jobs.add(race.submit(() -> direct(song, lossless)));
+                Future<Media> first = race.poll(lossless ? 3500 : 650, TimeUnit.MILLISECONDS);
+                if (first != null) {
+                    received++;
+                    try { return first.get(); } catch (ExecutionException ignored) { /* Start fallback now. */ }
+                }
+            }
+            for (Source other : new Source[]{Source.KUWO, Source.NETEASE, Source.KUGOU, Source.QQ, Source.YINYUEKU}) {
+                if (other == song.source && other != Source.YINYUEKU && !excluded.contains(song.key())) continue;
+                jobs.add(race.submit(() -> alternative(song, other, lossless, excluded)));
+            }
+            while (received++ < jobs.size()) {
                 long left = deadline - System.nanoTime();
                 if (left <= 0) break;
                 Future<Media> done = race.poll(left, TimeUnit.NANOSECONDS);
@@ -266,7 +287,7 @@ final class Catalog {
                 try {
                     Media found = done.get();
                     if (found != null) return found;
-                } catch (ExecutionException ignored) { /* One source offline. */ }
+                } catch (ExecutionException ignored) { /* Another provider may still succeed. */ }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -275,6 +296,17 @@ final class Catalog {
             for (Future<Media> task : jobs) task.cancel(true);
         }
         throw new Unavailable();
+    }
+
+    static Map<String,String> mediaHeaders(String address) throws IOException {
+        Map<String,String> headers = new HashMap<>();
+        headers.put("User-Agent", DESKTOP_UA);
+        String host = new URL(address).getHost().toLowerCase(Locale.ROOT);
+        if (host.endsWith(".126.net") || host.endsWith(".163.com")) headers.put("Referer", NET);
+        else if (host.endsWith(".qq.com") || host.endsWith(".qqmusic.qq.com")) headers.put("Referer", "https://y.qq.com/");
+        else if (host.endsWith(".kuwo.cn")) headers.put("Referer", KW);
+        else if (host.endsWith(".kugou.com")) headers.put("Referer", "https://www.kugou.com/");
+        return headers;
     }
 
     static Media direct(Song song) throws IOException, JSONException {
@@ -402,12 +434,13 @@ final class Catalog {
             throw new Unavailable();
         }
         HttpURLConnection c = open(address, 3500, 5000);
+        mediaHeaders(address).forEach(c::setRequestProperty);
         c.setRequestProperty("Range", "bytes=0-63");
         try {
             int status = c.getResponseCode();
             if (status >= 400) throw new Unavailable();
             String range = c.getHeaderField("Content-Range");
-            long length = c.getContentLengthLong();
+            long length = status == 206 ? -1 : c.getContentLengthLong();
             if (range != null && range.matches(".*/[0-9]+")) {
                 length = Long.parseLong(range.substring(range.lastIndexOf('/') + 1));
             }

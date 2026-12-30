@@ -133,11 +133,10 @@ final class Library {
                 String title = (song.name + " - " + song.artist).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
                 if (title.length() > 60) title = title.substring(0, 60);
                 DownloadManager.Request request = new DownloadManager.Request(Uri.parse(file.url))
-                    .addRequestHeader("User-Agent", Catalog.DESKTOP_UA)
                     .setMimeType(file.mime).setTitle(song.name).setDescription(song.artist)
                     .setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, "LenoMusic/" + title + "." + file.extension)
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                if (file.url.contains("music.126.net")) request.addRequestHeader("Referer", Catalog.NET);
+                Catalog.mediaHeaders(file.url).forEach(request::addRequestHeader);
                 long id = manager.enqueue(request);
                 main.post(() -> {
                     ids.put(song, id);
