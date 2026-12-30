@@ -1,6 +1,6 @@
 # LenoMusic
 
-安卓手机音乐播放器，Android 10 及以上可用。目前站正在迭代，有需求的提issues
+安卓手机音乐播放器，Android 10 及以上可用。正在迭代，有需求的提issues
 
 ## 安装
 
