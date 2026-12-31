@@ -58,7 +58,7 @@ abstract class Screen extends Activity {
     }
 
     void touch(View v, Runnable action) {
-        v.setForeground(new RippleDrawable(ColorStateList.valueOf(0x1f087851), null, round(WHITE, dp(14))));
+        v.setForeground(new RippleDrawable(ColorStateList.valueOf(0x28FF4D6D), null, round(PURE_WHITE, dp(16))));
         v.setOnClickListener(ignore -> action.run());
     }
 
@@ -72,10 +72,10 @@ abstract class Screen extends Activity {
     LinearLayout pill(Mark icon, String text, boolean filled, Runnable action) {
         LinearLayout b = row();
         b.setGravity(Gravity.CENTER);
-        int color = filled ? WHITE : GREEN;
+        int color = filled ? PURE_WHITE : INK;
         pad(b, 14, 16);
-        b.setBackground(round(filled ? GREEN : PALE, dp(28)));
-        add(b, new Icon(this, icon, color, 16), 18, 24);
+        b.setBackground(filled ? accentPill(dp(24)) : roundStroke(WASH, LINE, dp(1), dp(24)));
+        add(b, new Icon(this, icon, filled ? PURE_WHITE : GREEN, 16), 18, 24);
         add(b, new Space(this), 6, 1);
         add(b, label(text, 14, color, true), WRAP_CONTENT, 36);
         touch(b, action);
@@ -93,7 +93,7 @@ abstract class Screen extends Activity {
 
     FrameLayout cover(Song song, int radius, int noteSize, int maxDim) {
         FrameLayout box = new FrameLayout(this);
-        box.setBackground(round(PALE, dp(radius)));
+        box.setBackground(round(WASH, dp(radius)));
         box.setClipToOutline(true);
         box.addView(new Icon(this, Mark.NOTE, GREEN, noteSize));
         ImageView image = new ImageView(this);
@@ -108,7 +108,7 @@ abstract class Screen extends Activity {
         add(bar, label(title, 18, INK, true), 0, 50, 1);
         if (callback != null) {
             LinearLayout item = row();
-            pad(item, 6, 6);
+            pad(item, 8, 8);
             add(item, new Icon(this, mark, GREEN, 16), 18, 40);
             add(item, label(" " + action, 13, GREEN, true), WRAP_CONTENT, 40);
             touch(item, callback);
@@ -127,13 +127,13 @@ abstract class Screen extends Activity {
             Window win = dialog.getWindow();
             win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             win.setGravity(Gravity.BOTTOM);
-            win.setDimAmount(0.32f);
+            win.setDimAmount(0.62f);
             dialog.setCanceledOnTouchOutside(true);
-            base.setBackground(round(WHITE, dp(24)));
+            base.setBackground(roundStroke(CARD_HI, LINE, dp(1), dp(26)));
             base.setPadding(dp(12), dp(10), dp(12), dp(22));
             View handle = new View(Screen.this);
-            handle.setBackground(round(0xffdce3df, dp(3)));
-            add(base, handle, 36, 4);
+            handle.setBackground(round(0xff384258, dp(3)));
+            add(base, handle, 38, 4);
             space(base, 6);
             LinearLayout heading = row();
             pad(heading, 12, 0);
@@ -155,8 +155,8 @@ abstract class Screen extends Activity {
         void option(Mark mark, String text, Runnable action) {
             LinearLayout entry = row();
             pad(entry, 12, 12);
-            int color = mark == Mark.TRASH ? 0xffb04c40 : INK;
-            add(entry, new Icon(Screen.this, mark, color, 21), 24, 50);
+            int color = mark == Mark.TRASH ? DANGER : INK;
+            add(entry, new Icon(Screen.this, mark, mark == Mark.TRASH ? DANGER : GREEN, 21), 24, 50);
             add(entry, new Space(Screen.this), 14, 1);
             add(entry, label(text, 16, color, false), 0, 52, 1);
             touch(entry, () -> { dialog.dismiss(); action.run(); });
@@ -166,14 +166,15 @@ abstract class Screen extends Activity {
         void show() {
             dialog.show();
             dialog.getWindow().setLayout(MATCH_PARENT, WRAP_CONTENT);
-            base.setTranslationY(dp(24));
-            base.setAlpha(.75f);
-            base.animate().translationY(0).alpha(1f).setDuration(170).setInterpolator(EASE_OUT).start();
+            base.setTranslationY(dp(28));
+            base.setAlpha(.7f);
+            base.animate().translationY(0).alpha(1f).setDuration(190).setInterpolator(EASE_OUT).start();
         }
     }
 
     void confirm(String question, Runnable action) {
-        new AlertDialog.Builder(this).setMessage(question).setNegativeButton("取消", null)
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setMessage(question).setNegativeButton("取消", null)
             .setPositiveButton("确定", (dialog, which) -> action.run()).show();
     }
 }

@@ -16,55 +16,86 @@ final class Providers {
     private static final String HYW_KEY = "6C1F-53W0-GRKI-EVFG";
 
     static List<Song> search(Source source, String term) throws IOException, JSONException {
+        return searchPage(source, term, 0).songs;
+    }
+
+    static SearchPage searchPage(Source source, String term, int page) throws IOException, JSONException {
         switch (source) {
-            case QQ:
+            case QQ: {
+                int pageSize = 60;
                 try {
-                    JSONObject params = new JSONObject().put("query", term).put("page_num", 1)
-                        .put("num_per_page", 25).put("grp", 1).put("highlight", 0).put("search_type", 0)
+                    JSONObject params = new JSONObject().put("query", term).put("page_num", page + 1)
+                        .put("num_per_page", pageSize).put("grp", 1).put("highlight", 0).put("search_type", 0)
                         .put("searchid", Long.toString(ThreadLocalRandom.current().nextLong(1L << 54, 1L << 58)));
                     JSONObject body = qq("music.search.SearchCgiService", "DoSearchForQQMusicMobile", params, true);
                     JSONArray rows = body.getJSONObject("body").getJSONArray("item_song");
-                    if (rows.length() > 0) return parse(rows, source);
+                    JSONObject meta = body.optJSONObject("meta");
+                    int total = meta == null ? 0 : meta.optInt("sum", 0);
+                    List<Song> songs = parse(rows, source);
+                    if (!songs.isEmpty() || page > 0) {
+                        int loaded = (page + 1) * pageSize;
+                        return new SearchPage(songs, total, rows.length() > 0 && (total > 0 ? loaded < total : rows.length() >= pageSize));
+                    }
                 } catch (IOException | JSONException ignored) { /* Try fallback search below. */ }
-                // Fallback 1: vkeys V2 search (desktop qq_core.vkeysrows)
+                if (page > 0) return new SearchPage(new ArrayList<>(), 0, false);
+                // Fallback 1: vkeys V2 search
                 try {
-                    JSONObject vk = request("https://api.vkeys.cn/v2/music/tencent?word=" + encode(term) + "&num=25", 3000, 4500);
+                    JSONObject vk = request("https://api.vkeys.cn/v2/music/tencent?word=" + encode(term) + "&num=50", 3000, 4500);
                     if (vk.optInt("code") == 200) {
                         JSONArray arr = vk.optJSONArray("data");
-                        if (arr != null && arr.length() > 0) return parseVkeysSearch(arr);
+                        if (arr != null && arr.length() > 0) {
+                            List<Song> list = parseVkeysSearch(arr);
+                            return new SearchPage(list, list.size(), false);
+                        }
                     }
                 } catch (IOException | JSONException ignored) { /* Fall through to smartbox. */ }
                 // Fallback 2: public QQ smartbox
                 JSONObject suggest = request("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key=" + encode(term));
-                return parse(suggest.getJSONObject("data").getJSONObject("song").getJSONArray("itemlist"), source);
+                List<Song> list = parse(suggest.getJSONObject("data").getJSONObject("song").getJSONArray("itemlist"), source);
+                return new SearchPage(list, list.size(), false);
+            }
 
-            case KUGOU:
-                // Desktop kugou_core uses mobilecdn v3 first (includes sqhash/320hash/hash + pay flags).
+            case KUGOU: {
+                int pageSize = 100;
                 try {
                     JSONObject mobile = request("https://mobilecdn.kugou.com/api/v3/search/song?format=json"
-                        + "&page=1&pagesize=25&showtype=1&keyword=" + encode(term));
-                    JSONArray info = mobile.getJSONObject("data").getJSONArray("info");
-                    List<Song> rows = parse(info, source);
+                        + "&page=" + (page + 1) + "&pagesize=" + pageSize + "&showtype=1&keyword=" + encode(term), 4500, 7500);
+                    JSONObject data = mobile.getJSONObject("data");
+                    int total = data.optInt("total", 0);
+                    JSONArray info = data.optJSONArray("info");
+                    List<Song> rows = info == null ? new ArrayList<>() : parse(info, source);
                     if (!rows.isEmpty()) {
-                        // Best-effort attach covers from web search (same as desktop mergewebimages).
                         try {
                             JSONObject web = request("https://songsearch.kugou.com/song_search_v2?format=json&platform=WebFilter"
-                                + "&page=1&pagesize=25&keyword=" + encode(term), 2500, 3500);
+                                + "&page=" + (page + 1) + "&pagesize=" + pageSize + "&keyword=" + encode(term), 3000, 4500);
                             rows = mergeKugouCovers(rows, web.getJSONObject("data").getJSONArray("lists"));
                         } catch (IOException | JSONException ignored) { /* Cover fetched lazily if absent. */ }
-                        return rows;
                     }
+                    int loaded = (page + 1) * pageSize;
+                    return new SearchPage(rows, total, info != null && info.length() > 0 && (total > 0 ? loaded < total : info.length() >= pageSize));
                 } catch (IOException | JSONException ignored) { /* Try web search below. */ }
                 JSONObject web = request("https://songsearch.kugou.com/song_search_v2?format=json&platform=WebFilter"
-                    + "&page=1&pagesize=25&keyword=" + encode(term));
-                return parse(web.getJSONObject("data").getJSONArray("lists"), source);
+                    + "&page=" + (page + 1) + "&pagesize=" + pageSize + "&keyword=" + encode(term), 4500, 7500);
+                JSONObject data = web.getJSONObject("data");
+                int total = data.optInt("total", 0);
+                JSONArray lists = data.optJSONArray("lists");
+                List<Song> rows = lists == null ? new ArrayList<>() : parse(lists, source);
+                int loaded = (page + 1) * pageSize;
+                return new SearchPage(rows, total, lists != null && lists.length() > 0 && (total > 0 ? loaded < total : lists.length() >= pageSize));
+            }
 
-            case YINYUEKU:
+            case YINYUEKU: {
+                int pageSize = 30;
+                String payload = "types=search&count=" + pageSize + "&pages=" + (page + 1) + "&name=" + encode(term);
+                JSONArray arr;
                 try {
-                    return parse(new JSONArray(post(INDEX_HTTPS, "types=search&count=15&pages=1&name=" + encode(term), false, null, 3500, 6500)), source);
+                    arr = new JSONArray(post(INDEX_HTTPS, payload, false, null, 3500, 6500));
                 } catch (IOException | JSONException e) {
-                    return parse(new JSONArray(post(INDEX_HTTP, "types=search&count=15&pages=1&name=" + encode(term), false, null, 3500, 6500)), source);
+                    arr = new JSONArray(post(INDEX_HTTP, payload, false, null, 3500, 6500));
                 }
+                List<Song> list = parse(arr, source);
+                return new SearchPage(list, 0, arr.length() >= pageSize);
+            }
 
             default:
                 throw new IllegalArgumentException(source.name());
@@ -167,9 +198,10 @@ final class Providers {
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
             if (row == null) continue;
-            String id = "", name = "", artist = "未知歌手", cover = "", provider = "", signature = "";
+            String id = "", name = "", artist = "", cover = "", provider = "", signature = "";
             boolean restricted = false;
             int seconds = 0;
+            long heat = 0;
             switch (source) {
                 case KUGOU: {
                     // Pick the highest free tier hash (exact logic from kugou_core.leno), preserving case.
@@ -192,6 +224,7 @@ final class Providers {
                     cover = row.optString("Image", row.optString("AlbumImage")).replace("{size}", "480");
                     seconds = row.optInt("Duration", row.optInt("duration"));
                     restricted = !(freeSq || free320 || free128);
+                    heat = row.optLong("ownercount", 0);
                     break;
                 }
                 case QQ: {
@@ -222,7 +255,7 @@ final class Providers {
             }
             if (!id.matches("[a-zA-Z0-9_-]{1,100}") || name.trim().isEmpty()) continue;
             out.add(new Song(source, id, clean(name), clean(artist), cover.replaceFirst("^http:", "https:"),
-                seconds, restricted, provider, signature));
+                seconds, restricted, provider, signature, heat));
         }
         return new ArrayList<>(out);
     }

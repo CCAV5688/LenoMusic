@@ -67,6 +67,10 @@ final class Playlists {
                 } else if (domain(host,"kugou.com")) {
                     id=first(url,"(?:/special/single/|/plist/list/|[?&]specialid=)(\\d+)");
                     if (!id.isEmpty()) return paged(id,false);
+                    if (url.contains("/songlist/gcid_") || host.equals("m.kugou.com") || host.equals("t1.kugou.com")) {
+                        String[] resolved = resolveKugouGcid(url);
+                        if (!resolved[0].isEmpty()) return paged(resolved[0], false, resolved[1]);
+                    }
                 } else if (domain(host,"kuwo.cn")) {
                     id=first(url,"(?:/playlist_detail/|/playlist/|[?&]pid=)(\\d+)");
                     if (!id.isEmpty()) return paged(id,true);
@@ -131,8 +135,47 @@ final class Playlists {
         return names.toString();
     }
 
+    private static String[] resolveKugouGcid(String url) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+        // Force mobile page so Kugou serves SSR HTML containing "specialid": <num> and playlist title.
+        String target = url.replaceFirst("://www\\.kugou\\.com/", "://m.kugou.com/");
+        java.net.HttpURLConnection c = Catalog.open(target, 5000, 8000);
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36");
+        c.setRequestProperty("Referer", "https://m.kugou.com/");
+        try (InputStream in = c.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) != -1; ) {
+                if (out.size() + n > 2 * 1024 * 1024) break;
+                out.write(buf, 0, n);
+            }
+            String html = new String(out.toByteArray(), StandardCharsets.UTF_8);
+            String sid = first(html, "\"specialid\"\\s*:\\s*\"?(\\d+)\"?");
+            if (sid.isEmpty()) sid = first(html, "specialid=(\\d+)");
+            String title = "";
+            int li = html.indexOf("\"listinfo\":{");
+            if (li >= 0) {
+                String slice = html.substring(li, Math.min(html.length(), li + 1000));
+                String rawName = first(slice, "\"name\"\\s*:\\s*\"([^\"]+)\"");
+                if (!rawName.isEmpty()) {
+                    try { title = new JSONObject("{\"t\":\"" + rawName + "\"}").getString("t"); }
+                    catch (JSONException ignored) { title = rawName; }
+                }
+            }
+            return new String[]{sid, title};
+        } finally { c.disconnect(); }
+    }
+
     static Playlists netease(String id) throws Exception {
-        JSONObject data=get(Catalog.NET+"api/playlist/detail?id="+id).getJSONObject("result");
+        // Prefer v6 detail API (returns full trackIds for 100+ song UGC playlists where v1 truncates to 10).
+        JSONObject data = null;
+        try {
+            JSONObject v6 = get(Catalog.NET + "api/v6/playlist/detail?id=" + id + "&n=1000");
+            if (v6.optInt("code") == 200) data = v6.optJSONObject("playlist");
+        } catch (Exception ignored) { /* Fall back to v1 below. */ }
+        if (data == null) {
+            JSONObject v1 = get(Catalog.NET + "api/playlist/detail?id=" + id);
+            data = v1.getJSONObject("result");
+        }
         JSONArray rows=data.optJSONArray("tracks");
         Map<String,Song> available=new LinkedHashMap<>();
         if (rows!=null) for (Song song:Catalog.parse(rows,Source.NETEASE,false)) available.put(song.id,song);
@@ -160,13 +203,26 @@ final class Playlists {
     }
 
     private static Playlists paged(String id,boolean kuwo) throws Exception {
-        String name=kuwo?"酷我歌单":"酷狗歌单";
+        return paged(id, kuwo, "");
+    }
+
+    private static Playlists paged(String id,boolean kuwo,String titleHint) throws Exception {
+        String name=!titleHint.isEmpty()?titleHint:(kuwo?"酷我歌单":"酷狗歌单");
+        if (!kuwo && titleHint.isEmpty()) {
+            try {
+                JSONObject info = get("https://mobilecdn.kugou.com/api/v3/special/info?specialid=" + id).optJSONObject("data");
+                if (info != null) {
+                    String sn = clean(info.optString("specialname", ""));
+                    if (!sn.isEmpty()) name = sn;
+                }
+            } catch (Exception ignored) { /* Title lookup is best-effort. */ }
+        }
         Set<Song> songs=new LinkedHashSet<>();
         int total=0,seen=0;
         for(int page=0;page<100;page++){
             String url=kuwo?"https://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid="+id+"&pn="+page
-                +"&rn=50&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=1&newver=1"
-                :"https://mobiles.kugou.com/api/v3/special/song?specialid="+id+"&page="+(page+1)+"&pagesize=50";
+                +"&rn=100&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=1&newver=1"
+                :"https://mobiles.kugou.com/api/v3/special/song?specialid="+id+"&page="+(page+1)+"&pagesize=100";
             JSONObject data=get(url);
             if(!kuwo) data=data.getJSONObject("data");
             name=data.optString(kuwo?"title":"specialname",name);
@@ -190,7 +246,7 @@ final class Playlists {
                 }
             }
             seen+=rows.length();
-            if (before==songs.size() || (total>0?seen>=total:rows.length()<50)) break;
+            if (before==songs.size() || (total>0?seen>=total:rows.length()<100)) break;
         }
         return new Playlists(name,songs,total);
     }

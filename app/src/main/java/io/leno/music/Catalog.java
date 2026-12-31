@@ -132,26 +132,50 @@ final class Catalog {
         return new JSONObject(new String(read(open(address, connectMs, readMs), 4 * 1024 * 1024), StandardCharsets.UTF_8));
     }
 
-    static List<Song> search(Source source, String term) throws IOException, JSONException {
-        List<Song> found = fetch(source, term);
-        found.sort(Comparator.comparing(song -> song.restricted));
-        recent.put(source.name() + ":" + term, found);
-        return found;
+    static final class SearchPage {
+        final List<Song> songs;
+        final int total;
+        final boolean hasMore;
+        SearchPage(List<Song> songs, int total, boolean hasMore) {
+            this.songs = songs;
+            this.total = Math.max(total, songs.size());
+            this.hasMore = hasMore;
+        }
     }
 
-    private static List<Song> fetch(Source source, String term) throws IOException, JSONException {
+    static List<Song> search(Source source, String term) throws IOException, JSONException {
+        return searchPage(source, term, 0).songs;
+    }
+
+    static SearchPage searchPage(Source source, String term, int page) throws IOException, JSONException {
+        SearchPage result = fetchPage(source, term, Math.max(0, page));
+        if (page == 0) recent.put(source.name() + ":" + term, result.songs);
+        return result;
+    }
+
+    private static SearchPage fetchPage(Source source, String term, int page) throws IOException, JSONException {
         String q = encode(term);
-        if (source != Source.NETEASE && source != Source.KUWO) return Providers.search(source, term);
+        if (source != Source.NETEASE && source != Source.KUWO) return Providers.searchPage(source, term, page);
         if (source == Source.KUWO) {
+            int pageSize = 100;
             JSONObject data = request(KW + "search/searchMusicBykeyWord?vipver=1&client=kt&ft=music"
                 + "&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1"
-                + "&show_copyright_off=1&pn=0&rn=25&all=" + q);
-            return parse(data.getJSONArray("abslist"), source, false);
+                + "&show_copyright_off=1&pn=" + page + "&rn=" + pageSize + "&all=" + q, 4500, 7500);
+            int total = data.optInt("TOTAL", 0);
+            JSONArray abslist = data.optJSONArray("abslist");
+            List<Song> songs = abslist == null ? new ArrayList<>() : parse(abslist, source, false);
+            int loaded = (page + 1) * pageSize;
+            return new SearchPage(songs, total, abslist != null && abslist.length() > 0 && (total > 0 ? loaded < total : abslist.length() >= pageSize));
         }
-        JSONObject data = request(NET + "api/cloudsearch/pc?type=1&limit=25&offset=0&s=" + q);
+        int pageSize = 100;
+        JSONObject data = request(NET + "api/cloudsearch/pc?type=1&limit=" + pageSize + "&offset=" + (page * pageSize) + "&s=" + q, 4500, 7500);
         JSONObject result = data.getJSONObject("result");
-        if (result.optInt("songCount", -1) == 0) return new ArrayList<>();
-        return parse(result.getJSONArray("songs"), source, false);
+        int total = result.optInt("songCount", 0);
+        if (total == 0) return new SearchPage(new ArrayList<>(), 0, false);
+        JSONArray rows = result.optJSONArray("songs");
+        List<Song> songs = rows == null ? new ArrayList<>() : parse(rows, source, false);
+        int loaded = (page + 1) * pageSize;
+        return new SearchPage(songs, total, rows != null && rows.length() > 0 && (total > 0 ? loaded < total : rows.length() >= pageSize));
     }
 
     static List<Song> parse(JSONArray rows, Source source, boolean chart) {
@@ -170,8 +194,9 @@ final class Catalog {
                         pay.optInt("cannotOnlinePlay") == 1);
                     String name = row.getString("SONGNAME").replace("&amp;", "&").replace("&nbsp;", " ").trim();
                     String artist = row.optString("ARTIST", "未知歌手").replace("&amp;", "&").replace("&nbsp;", " ").trim();
-                    song = new Song(source, Long.parseLong(row.getString("MUSICRID").replace("MUSIC_", "")),
-                        name, artist, cover.replace("http://", "https://"), row.optInt("DURATION"), restricted);
+                    long heat = Math.max(row.optLong("PLAYCNT", 0), row.optLong("SCORE100", 0) * 1000L);
+                    song = new Song(source, Long.toString(Long.parseLong(row.getString("MUSICRID").replace("MUSIC_", ""))),
+                        name, artist, cover.replace("http://", "https://"), row.optInt("DURATION"), restricted, "", "", heat);
                 } else {
                     int fee = row.optInt("fee");
                     if (chart && fee != 0 && fee != 8) continue;
@@ -188,9 +213,11 @@ final class Catalog {
                     if (!cover.isEmpty()) cover = cover.replace("http://", "https://") + "?param=480y480";
                     JSONObject privilege = row.optJSONObject("privilege");
                     boolean restricted = privilege != null && privilege.optInt("pl", 1) <= 0;
-                    song = new Song(source, row.getLong("id"), row.getString("name").trim(),
+                    // Netease pop is 0..100 (e.g. 100.0 for mega-hits).
+                    long heat = Math.round(row.optDouble("pop", 0) * 10000.0);
+                    song = new Song(source, Long.toString(row.getLong("id")), row.getString("name").trim(),
                         artists.length() > 0 ? artists.toString() : "未知歌手", cover,
-                        row.optInt("dt", row.optInt("duration")) / 1000, restricted);
+                        row.optInt("dt", row.optInt("duration")) / 1000, restricted, "", "", heat);
                 }
                 if (!song.id.equals("0") && !song.name.trim().isEmpty()) out.add(song);
             } catch (JSONException | NumberFormatException ignored) { /* Skip malformed row. */ }
@@ -223,6 +250,41 @@ final class Catalog {
         }
         Collections.sort(names);
         return names;
+    }
+
+    static String normalizeForRank(String text) {
+        return normalized(text);
+    }
+
+    static double popularityScore(Song song, int providerRank, String query) {
+        String q = normalized(query);
+        String name = normalized(song.name);
+        String artist = normalized(song.artist);
+        // Provider native rank decays smoothly (index 0 => ~100 pts, index 50 => ~40 pts).
+        double score = 100.0 / (1.0 + providerRank * 0.035);
+        // Strong real-data popularity bonuses (Kugou ownercount, Netease pop 0..100).
+        if (song.source == Source.KUGOU && song.heat > 0) {
+            score += Math.min(95.0, Math.log10(song.heat + 1.0) * 14.5);
+        } else if (song.source == Source.NETEASE && song.heat > 0) {
+            // heat = pop * 10000 => 100.0 -> 1,000,000 -> +80 pts
+            score += Math.min(80.0, (song.heat / 10000.0) * 0.80);
+        } else if (song.heat > 0) {
+            score += Math.min(70.0, Math.log10(song.heat + 1.0) * 11.0);
+        }
+        // Relevance bonus when searching an artist or exact title.
+        if (!q.isEmpty()) {
+            if (name.equals(q)) score += 60.0;
+            else if (name.startsWith(q)) score += 28.0;
+            else if (name.contains(q)) score += 14.0;
+            if (artist.equals(q)) score += 45.0;
+            else if (artist.contains(q)) score += 22.0;
+        }
+        // Prefer studio/standard recordings over obscure Live/DJ/Remix unless user searched for them.
+        if (!q.contains("live") && !q.contains("现场") && (name.contains("live") || name.contains("现场"))) score -= 12.0;
+        if (!q.contains("dj") && (name.contains("dj") || name.contains("remix"))) score -= 10.0;
+        if (!q.contains("伴奏") && !q.contains("instrumental") && (name.contains("伴奏") || name.contains("instrumental"))) score -= 18.0;
+        if (!q.contains("翻唱") && name.contains("翻唱")) score -= 8.0;
+        return score;
     }
 
     static boolean sameRecording(Song a, Song b) {

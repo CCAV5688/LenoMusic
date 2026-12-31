@@ -68,7 +68,8 @@ final class LyricView extends FrameLayout {
         addView(status);
     }
     private void style(TextView label,boolean current) {
-        label.setTextColor(current?GREEN:MUTED);
+        label.setTextColor(current?0xffFF6B86:0xff7E889D);
+        label.setTextSize(current?18:15);
         label.setTypeface(current?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
     }
     void bind(Song song,Song actual) {

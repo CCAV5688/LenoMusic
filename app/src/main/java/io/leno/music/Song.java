@@ -16,13 +16,19 @@ final class Song {
     final String name, artist, cover;
     final int seconds;
     final boolean restricted;
+    final long heat;
 
     Song(Source source, long id, String name, String artist, String cover, int seconds, boolean restricted) {
-        this(source, Long.toString(id), name, artist, cover, seconds, restricted, "", "");
+        this(source, Long.toString(id), name, artist, cover, seconds, restricted, "", "", 0);
     }
 
     Song(Source source, String id, String name, String artist, String cover, int seconds, boolean restricted,
          String provider, String signature) {
+        this(source, id, name, artist, cover, seconds, restricted, provider, signature, 0);
+    }
+
+    Song(Source source, String id, String name, String artist, String cover, int seconds, boolean restricted,
+         String provider, String signature, long heat) {
         this.source = source;
         this.provider = provider == null ? "" : provider;
         this.signature = signature == null ? "" : signature;
@@ -32,6 +38,7 @@ final class Song {
         this.cover = cover == null ? "" : cover;
         this.seconds = seconds;
         this.restricted = restricted;
+        this.heat = Math.max(0, heat);
     }
 
     String key() { return source.name() + "-" + (provider.isEmpty() ? "" : provider + "-") + id; }
@@ -58,7 +65,8 @@ final class Song {
     static Song read(JSONObject obj) throws JSONException {
         return new Song(Source.valueOf(obj.getString("source")), obj.getString("id"),
             obj.getString("name"), obj.getString("artist"), obj.optString("cover"), obj.optInt("seconds"),
-            obj.optBoolean("restricted"), obj.optString("provider"), obj.optString("signature"));
+            obj.optBoolean("restricted"), obj.optString("provider"), obj.optString("signature"),
+            obj.optLong("heat", 0));
     }
 
     static JSONArray encode(List<Song> songs) {
@@ -74,6 +82,14 @@ final class Song {
             catch (JSONException | IllegalArgumentException ignored) { /* Skip invalid row. */ }
         }
         return songs;
+    }
+
+    Song withHeat(long nextHeat) {
+        return new Song(source, id, name, artist, cover, seconds, restricted, provider, signature, nextHeat);
+    }
+
+    Song withCover(String nextCover) {
+        return new Song(source, id, name, artist, nextCover, seconds, restricted, provider, signature, heat);
     }
 
     @Override public boolean equals(Object other) {

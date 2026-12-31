@@ -75,6 +75,9 @@ public final class CatalogTest {
         check(!Catalog.sameRecording(second, new Song(Source.QQ, 3, "歌名", "A / B", "", 235, false)), "duration");
         check(!Catalog.sameRecording(second, new Song(Source.QQ, 3, "歌名", "AB", "", 217, false)), "different artist");
         check(Catalog.mediaHeaders("https://m1.music.126.net/song").get("Referer").equals(Catalog.NET), "audio headers");
+        Song hotSong = new Song(Source.KUGOU, "abcdefabcdefabcdefabcdefabcdefab", "晴天", "周杰伦", "", 269, false, "", "", 2540222);
+        Song coldSong = new Song(Source.KUGOU, "12345612345612345612345612345612", "晴天 (Live)", "翻唱", "", 269, false, "", "", 1200);
+        check(Catalog.popularityScore(hotSong, 1, "周杰伦") > Catalog.popularityScore(coldSong, 0, "周杰伦"), "popularity ranking");
         System.out.println("CatalogTest passed");
     }
 }

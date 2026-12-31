@@ -19,7 +19,7 @@ try {
     $manifest = Get-Content -Raw -Encoding UTF8 "$src\AndroidManifest.xml"
     $manifest.Replace('<manifest ', '<manifest package="io.leno.music" ') | Set-Content -Encoding UTF8 "$work\AndroidManifest.xml"
     Invoke-BuildStep "$tools\aapt2.exe" compile --dir "$src\res" -o "$work\res.zip"
-    Invoke-BuildStep "$tools\aapt2.exe" link -I $platform --manifest "$work\AndroidManifest.xml" --java $work --min-sdk-version 29 --target-sdk-version 35 --version-code 4 --version-name 3.1 -o "$work\base.apk" "$work\res.zip"
+    Invoke-BuildStep "$tools\aapt2.exe" link -I $platform --manifest "$work\AndroidManifest.xml" --java $work --min-sdk-version 29 --target-sdk-version 35 --version-code 5 --version-name 3.2 -o "$work\base.apk" "$work\res.zip"
     $sources = (Get-ChildItem -Recurse -Filter *.java -Path "$src\java",$work).FullName
     Invoke-BuildStep "$jdk\javac.exe" -encoding UTF-8 -source 8 -target 8 '-Xlint:-options' -bootclasspath "$platform;$tools\core-lambda-stubs.jar" -d "$work\classes" @sources
     Add-Type -AssemblyName System.IO.Compression.FileSystem
