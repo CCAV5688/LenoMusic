@@ -374,15 +374,15 @@ public final class MainActivity extends Screen {
         art.addView(new Icon(this, Mark.NOTE, GREEN, 64));
         fullCoverImg = new ImageView(this);
         art.addView(fullCoverImg, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
-        FrameLayout stage=new FrameLayout(this);
-        coverPanel=art;
-        touch(art,() -> showLyrics(true));
-        art.setContentDescription("显示歌词");
-        stage.addView(art,new FrameLayout.LayoutParams(dp(size),dp(size),Gravity.CENTER));
-        lyrics=new LyricView(this,ms -> {if(player!=null && player.ready) player.seek(ms);});
-        stage.addView(lyrics,new FrameLayout.LayoutParams(MATCH_PARENT,MATCH_PARENT));
+        FrameLayout stage = createSwipeStage();
+        coverPanel = art;
+        touch(art, () -> showLyrics(true));
+        art.setContentDescription("点击或左滑显示歌词");
+        stage.addView(art, new FrameLayout.LayoutParams(dp(size), dp(size), Gravity.CENTER));
+        lyrics = new LyricView(this, ms -> { if (player != null && player.ready) player.seek(ms); });
+        stage.addView(lyrics, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
         lyrics.setVisibility(View.GONE);
-        add(body,stage,MATCH_PARENT,size);
+        add(body, stage, MATCH_PARENT, size);
 
         space(body, 32);
         fullTitle = center("", 23, INK, true);
@@ -449,22 +449,180 @@ public final class MainActivity extends Screen {
         add(fullOverlay, scroll, MATCH_PARENT, 0, 1);
     }
 
-    private void showLyrics(boolean show) {
-        if(show==showingLyrics)return;
-        showingLyrics=show;
+    private FrameLayout createSwipeStage() {
+        final int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        final int flingPx = dp(420);
+        return new FrameLayout(this) {
+            private float downX, downY;
+            private boolean dragging;
+            private VelocityTracker velocity;
+
+            private void ensureLyricsBound() {
+                if (player != null && player.current != null) {
+                    lyrics.bind(player.current, player.resolved);
+                    lyrics.sync(player.position());
+                }
+            }
+
+            private void applyDrag(float dx) {
+                int w = Math.max(getWidth(), dp(300));
+                float max = w;
+                float clamped;
+                if (!showingLyrics) {
+                    // On cover: left swipe (dx < 0) reveals lyrics; slight resistance on right swipe.
+                    clamped = dx < 0 ? Math.max(-max, dx) : Math.min(dp(36), dx * 0.18f);
+                    float progress = Math.max(0f, Math.min(1f, -clamped / w));
+                    if (progress > 0f && lyrics.getVisibility() != View.VISIBLE) {
+                        ensureLyricsBound();
+                        lyrics.setVisibility(View.VISIBLE);
+                    }
+                    coverPanel.animate().cancel();
+                    lyrics.animate().cancel();
+                    coverPanel.setTranslationX(clamped);
+                    coverPanel.setAlpha(1f - 0.55f * progress);
+                    lyrics.setTranslationX(w + clamped);
+                    lyrics.setAlpha(0.25f + 0.75f * progress);
+                } else {
+                    // On lyrics: right swipe (dx > 0) reveals cover; slight resistance on left swipe.
+                    clamped = dx > 0 ? Math.min(max, dx) : Math.max(-dp(36), dx * 0.18f);
+                    float progress = Math.max(0f, Math.min(1f, clamped / w));
+                    if (progress > 0f && coverPanel.getVisibility() != View.VISIBLE) {
+                        coverPanel.setVisibility(View.VISIBLE);
+                    }
+                    coverPanel.animate().cancel();
+                    lyrics.animate().cancel();
+                    lyrics.setTranslationX(clamped);
+                    lyrics.setAlpha(1f - 0.55f * progress);
+                    coverPanel.setTranslationX(-w + clamped);
+                    coverPanel.setAlpha(0.25f + 0.75f * progress);
+                }
+            }
+
+            private void finishDrag(float dx, float vx) {
+                int w = Math.max(getWidth(), dp(300));
+                boolean switchTo;
+                if (!showingLyrics) {
+                    switchTo = dx < -w * 0.22f || vx < -flingPx;
+                } else {
+                    switchTo = !(dx > w * 0.22f || vx > flingPx);
+                }
+                animateStageTo(switchTo, true);
+            }
+
+            @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        dragging = false;
+                        if (velocity != null) velocity.recycle();
+                        velocity = VelocityTracker.obtain();
+                        velocity.addMovement(e);
+                        break;
+                    case MotionEvent.ACTION_MOVE:
+                        if (velocity != null) velocity.addMovement(e);
+                        float dx = e.getRawX() - downX;
+                        float dy = e.getRawY() - downY;
+                        if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy) * 1.25f) {
+                            dragging = true;
+                            ViewParent p = getParent();
+                            if (p != null) p.requestDisallowInterceptTouchEvent(true);
+                            return true;
+                        }
+                        break;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        dragging = false;
+                        if (velocity != null) { velocity.recycle(); velocity = null; }
+                        break;
+                }
+                return false;
+            }
+
+            @Override public boolean onTouchEvent(MotionEvent e) {
+                if (velocity == null) velocity = VelocityTracker.obtain();
+                velocity.addMovement(e);
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        float dx = e.getRawX() - downX;
+                        if (!dragging && Math.abs(dx) > slop && Math.abs(dx) > Math.abs(e.getRawY() - downY) * 1.2f) {
+                            dragging = true;
+                            ViewParent p = getParent();
+                            if (p != null) p.requestDisallowInterceptTouchEvent(true);
+                        }
+                        if (dragging) applyDrag(dx);
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        float totalDx = e.getRawX() - downX;
+                        velocity.computeCurrentVelocity(1000);
+                        float vx = velocity.getXVelocity();
+                        velocity.recycle();
+                        velocity = null;
+                        ViewParent p = getParent();
+                        if (p != null) p.requestDisallowInterceptTouchEvent(false);
+                        if (dragging) finishDrag(totalDx, vx);
+                        dragging = false;
+                        return true;
+                }
+                return super.onTouchEvent(e);
+            }
+        };
+    }
+
+    private void updateModeTabs(boolean show) {
         songTab.setTextColor(show ? MUTED : PURE_WHITE);
         lyricTab.setTextColor(show ? PURE_WHITE : MUTED);
         songTab.setBackground(show ? null : accentPill(dp(16)));
         lyricTab.setBackground(show ? accentPill(dp(16)) : null);
         songTab.setTypeface(show ? Typeface.DEFAULT : Typeface.DEFAULT_BOLD);
         lyricTab.setTypeface(show ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        View enter=show?lyrics:coverPanel,exit=show?coverPanel:lyrics;
-        enter.animate().cancel(); exit.animate().cancel();
-        exit.setVisibility(View.GONE);
-        enter.setVisibility(View.VISIBLE);
-        enter.setAlpha(.4f); enter.setTranslationY(dp(6));
-        enter.animate().withLayer().translationY(0).alpha(1).setDuration(155).setInterpolator(EASE).start();
-        updateFullPlayer();
+    }
+
+    private void animateStageTo(boolean show, boolean fromDrag) {
+        boolean changed = show != showingLyrics;
+        showingLyrics = show;
+        updateModeTabs(show);
+        int w = Math.max(((View) coverPanel.getParent()).getWidth(), dp(300));
+        View enter = show ? lyrics : coverPanel;
+        View exit = show ? coverPanel : lyrics;
+        enter.animate().cancel();
+        exit.animate().cancel();
+        if (enter.getVisibility() != View.VISIBLE) {
+            enter.setTranslationX(show ? w : -w);
+            enter.setAlpha(0.25f);
+            enter.setVisibility(View.VISIBLE);
+        }
+        if (changed && show) updateFullPlayer();
+        if (exit.getVisibility() == View.VISIBLE) {
+            exit.animate().withLayer()
+                .translationX(show ? -w : w)
+                .alpha(0f)
+                .setDuration(fromDrag ? 210 : 230)
+                .setInterpolator(DOCK_EASE)
+                .withEndAction(() -> {
+                    if (showingLyrics == show) {
+                        exit.setVisibility(View.GONE);
+                        exit.setTranslationX(0f);
+                        exit.setAlpha(1f);
+                    }
+                }).start();
+        }
+        enter.animate().withLayer()
+            .translationX(0f)
+            .alpha(1f)
+            .setDuration(fromDrag ? 210 : 230)
+            .setInterpolator(DOCK_EASE)
+            .start();
+    }
+
+    private void showLyrics(boolean show) {
+        if (show == showingLyrics) return;
+        animateStageTo(show, false);
     }
 
     private void setExpanded(boolean open) {

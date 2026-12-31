@@ -17,6 +17,9 @@ final class LyricView extends FrameLayout {
     private int highlighted=-1,position;
     private long followAt;
     private boolean needsScroll;
+    private float downX, downY;
+    private boolean verticalDrag;
+    private final int touchSlop;
     private Song bound,provider;
     private Future<?> task;
     private final BaseAdapter adapter=new BaseAdapter() {
@@ -39,6 +42,7 @@ final class LyricView extends FrameLayout {
     LyricView(Screen ui,IntConsumer seek) {
         super(ui);
         this.ui=ui;
+        touchSlop=ViewConfiguration.get(ui).getScaledTouchSlop();
         list=new ListView(ui);
         list.setDivider(null);
         list.setVerticalScrollBarEnabled(false);
@@ -50,13 +54,30 @@ final class LyricView extends FrameLayout {
         list.setAdapter(adapter);
         list.setOnTouchListener((v,e) -> {
             int action=e.getActionMasked();
-            if(action==MotionEvent.ACTION_DOWN || action==MotionEvent.ACTION_MOVE) {
-                v.getParent().requestDisallowInterceptTouchEvent(true);
+            if(action==MotionEvent.ACTION_DOWN) {
+                downX=e.getRawX();
+                downY=e.getRawY();
+                verticalDrag=false;
+            } else if(action==MotionEvent.ACTION_MOVE) {
+                float dx=Math.abs(e.getRawX()-downX);
+                float dy=Math.abs(e.getRawY()-downY);
+                if(!verticalDrag && Math.max(dx,dy)>touchSlop) {
+                    if(dy>dx*1.15f) {
+                        verticalDrag=true;
+                        v.getParent().requestDisallowInterceptTouchEvent(true);
+                        followAt=android.os.SystemClock.uptimeMillis()+3500;
+                        needsScroll=true;
+                    } else if(dx>dy*1.15f) {
+                        v.getParent().requestDisallowInterceptTouchEvent(false);
+                    }
+                } else if(verticalDrag) {
+                    followAt=android.os.SystemClock.uptimeMillis()+3500;
+                    needsScroll=true;
+                }
             } else if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL) {
+                verticalDrag=false;
                 v.getParent().requestDisallowInterceptTouchEvent(false);
             }
-            followAt=android.os.SystemClock.uptimeMillis()+3500;
-            needsScroll=true;
             return false;
         });
         list.setOnItemClickListener((p,v,i,id) -> {
